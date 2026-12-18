@@ -8,12 +8,19 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from griffe.expressions import ExprName
-from griffe.loader import GriffeLoader
-from griffe.tests import temporary_pyfile, temporary_pypackage, temporary_visited_package
+from griffe import (
+    ExprName,
+    GriffeLoader,
+    temporary_inspected_package,
+    temporary_pyfile,
+    temporary_pypackage,
+    temporary_visited_package,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from griffe import Alias
 
 
 def test_has_docstrings_does_not_try_to_resolve_alias() -> None:
@@ -47,7 +54,7 @@ def test_recursive_wildcard_expansion() -> None:
         assert "CONST_X" not in package.members
         assert "CONST_Y" not in package.members
 
-        loader.expand_wildcards(package)
+        loader.expand_wildcards(package)  # type: ignore[arg-type]
 
         assert "CONST_X" in package["mod_a"].members
         assert "CONST_Y" in package["mod_a"].members
@@ -96,11 +103,11 @@ def test_dont_overwrite_lower_member_when_expanding_wildcard() -> None:
 def test_load_data_from_stubs() -> None:
     """Check that the loader is able to load data from stubs / `*.pyi` files."""
     with temporary_pypackage("package", ["_rust_notify.pyi"]) as tmp_package:
-        # code taken from samuelcolvin/watchfiles project
+        # Code taken from samuelcolvin/watchfiles project.
         code = '''
             from typing import List, Literal, Optional, Protocol, Set, Tuple, Union
 
-            __all__ = 'RustNotify', 'WatchfilesRustInternalError'
+            __all__ = ['RustNotify']
 
             class AbstractEvent(Protocol):
                 def is_set(self) -> bool: ...
@@ -347,10 +354,10 @@ def test_load_builtin_modules() -> None:
     loader = GriffeLoader()
     loader.load("_ast")
     loader.load("_collections")
-    loader.load("_json")
+    loader.load("_operator")
     assert "_ast" in loader.modules_collection
     assert "_collections" in loader.modules_collection
-    assert "_json" in loader.modules_collection
+    assert "_operator" in loader.modules_collection
 
 
 def test_resolve_aliases_of_builtin_modules() -> None:
@@ -421,3 +428,64 @@ def test_submodule_shadowing_member(init: str, caplog: pytest.LogCaptureFixture)
         init=True,
     ):
         assert "shadowing" in caplog.text
+
+
+@pytest.mark.parametrize("wildcard", [True, False])
+@pytest.mark.parametrize(("external", "foo_is_resolved"), [(None, True), (True, True), (False, False)])
+def test_side_loading_sibling_private_module(wildcard: bool, external: bool | None, foo_is_resolved: bool) -> None:
+    """Automatically load `_a` when `a` (wildcard) imports from it.
+
+    Parameters:
+        wildcard: Whether the import is a wildcard import.
+        external: Value for the `external` parameter when resolving aliases.
+        foo_is_resolved: Whether the `foo` alias should be resolved.
+    """
+    with temporary_pypackage("_a", {"__init__.py": "def foo():\n    '''Docstring.'''"}) as pkg_a:  # noqa: SIM117
+        with temporary_pypackage("a", {"__init__.py": f"from _a import {'*' if wildcard else 'foo'}"}) as pkg_a_private:
+            loader = GriffeLoader(search_paths=[pkg_a.tmpdir, pkg_a_private.tmpdir])
+            package = loader.load("a")
+            loader.resolve_aliases(external=external, implicit=True)
+            if foo_is_resolved:
+                assert "foo" in package.members
+                assert package["foo"].is_alias
+                assert package["foo"].resolved
+                assert package["foo"].docstring.value == "Docstring."
+            elif wildcard:
+                assert "foo" not in package.members
+            else:
+                assert "foo" in package.members
+                assert package["foo"].is_alias
+                assert not package["foo"].resolved
+
+
+def test_forcing_inspection() -> None:
+    """Load a package with forced dynamic analysis."""
+    modules = {"__init__.py": "a = 0", "mod.py": "b = 1"}
+    with (
+        temporary_visited_package("static_pkg", modules) as static_package,
+        temporary_inspected_package("dynamic_pkg", modules) as dynamic_package,
+    ):
+        for name in static_package.members:
+            assert name in dynamic_package.members
+        for name in static_package["mod"].members:
+            assert name in dynamic_package["mod"].members
+
+
+def test_relying_on_modules_path_attribute(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Load a package that relies on the `__path__` attribute of a module."""
+
+    def raise_module_not_found_error(*args, **kwargs) -> None:  # noqa: ARG001,ANN002,ANN003
+        raise ModuleNotFoundError
+
+    loader = GriffeLoader()
+    monkeypatch.setattr(loader.finder, "find_spec", raise_module_not_found_error)
+    assert loader.load("griffe")
+
+
+def test_not_calling_package_loaded_hook_on_something_else_than_package() -> None:
+    """Always call the `on_package_loaded` hook on a package, not any other object."""
+    with temporary_pypackage("pkg", {"__init__.py": "from typing import List as L"}) as pkg:
+        loader = GriffeLoader(search_paths=[pkg.tmpdir])
+        alias: Alias = loader.load("pkg.L")  # type: ignore[assignment]
+        assert alias.is_alias
+        assert not alias.resolved

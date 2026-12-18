@@ -2,6 +2,7 @@ Tests:
  upstream-tests
 Depends:
  git,
+ mkdocstrings,
  python3-all,
  python3-jsonschema,
  python3-pytest,

@@ -7,14 +7,12 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from griffe.extensions import Extension, load_extensions
-from griffe.tests import temporary_visited_module
+from griffe import Extension, load_extensions, temporary_visited_module
 
 if TYPE_CHECKING:
     import ast
 
-    from griffe.agents.nodes import ObjectNode
-    from griffe.dataclasses import Attribute, Class, Function, Module, Object
+    from griffe import Attribute, Class, Function, Module, Object, ObjectNode
 
 
 class ExtensionTest(Extension):  # noqa: D101
@@ -24,66 +22,66 @@ class ExtensionTest(Extension):  # noqa: D101
         self.args = args
         self.kwargs = kwargs
 
-    def on_attribute_instance(self, *, node: ast.AST | ObjectNode, attr: Attribute) -> None:  # noqa: D102,ARG002
+    def on_attribute_instance(self, *, node: ast.AST | ObjectNode, attr: Attribute, **kwargs: Any) -> None:  # noqa: D102,ARG002
         self.records.append("on_attribute_instance")
 
-    def on_attribute_node(self, *, node: ast.AST | ObjectNode) -> None:  # noqa: D102,ARG002
+    def on_attribute_node(self, *, node: ast.AST | ObjectNode, **kwargs: Any) -> None:  # noqa: D102,ARG002
         self.records.append("on_attribute_node")
 
-    def on_class_instance(self, *, node: ast.AST | ObjectNode, cls: Class) -> None:  # noqa: D102,ARG002
+    def on_class_instance(self, *, node: ast.AST | ObjectNode, cls: Class, **kwargs: Any) -> None:  # noqa: D102,ARG002
         self.records.append("on_class_instance")
 
-    def on_class_members(self, *, node: ast.AST | ObjectNode, cls: Class) -> None:  # noqa: D102,ARG002
+    def on_class_members(self, *, node: ast.AST | ObjectNode, cls: Class, **kwargs: Any) -> None:  # noqa: D102,ARG002
         self.records.append("on_class_members")
 
-    def on_class_node(self, *, node: ast.AST | ObjectNode) -> None:  # noqa: D102,ARG002
+    def on_class_node(self, *, node: ast.AST | ObjectNode, **kwargs: Any) -> None:  # noqa: D102,ARG002
         self.records.append("on_class_node")
 
-    def on_function_instance(self, *, node: ast.AST | ObjectNode, func: Function) -> None:  # noqa: D102,ARG002
+    def on_function_instance(self, *, node: ast.AST | ObjectNode, func: Function, **kwargs: Any) -> None:  # noqa: D102,ARG002
         self.records.append("on_function_instance")
 
-    def on_function_node(self, *, node: ast.AST | ObjectNode) -> None:  # noqa: D102,ARG002
+    def on_function_node(self, *, node: ast.AST | ObjectNode, **kwargs: Any) -> None:  # noqa: D102,ARG002
         self.records.append("on_function_node")
 
-    def on_instance(self, *, node: ast.AST | ObjectNode, obj: Object) -> None:  # noqa: D102,ARG002
+    def on_instance(self, *, node: ast.AST | ObjectNode, obj: Object, **kwargs: Any) -> None:  # noqa: D102,ARG002
         self.records.append("on_instance")
 
-    def on_members(self, *, node: ast.AST | ObjectNode, obj: Object) -> None:  # noqa: D102,ARG002
+    def on_members(self, *, node: ast.AST | ObjectNode, obj: Object, **kwargs: Any) -> None:  # noqa: D102,ARG002
         self.records.append("on_members")
 
-    def on_module_instance(self, *, node: ast.AST | ObjectNode, mod: Module) -> None:  # noqa: D102,ARG002
+    def on_module_instance(self, *, node: ast.AST | ObjectNode, mod: Module, **kwargs: Any) -> None:  # noqa: D102,ARG002
         self.records.append("on_module_instance")
 
-    def on_module_members(self, *, node: ast.AST | ObjectNode, mod: Module) -> None:  # noqa: D102,ARG002
+    def on_module_members(self, *, node: ast.AST | ObjectNode, mod: Module, **kwargs: Any) -> None:  # noqa: D102,ARG002
         self.records.append("on_module_members")
 
-    def on_module_node(self, *, node: ast.AST | ObjectNode) -> None:  # noqa: D102,ARG002
+    def on_module_node(self, *, node: ast.AST | ObjectNode, **kwargs: Any) -> None:  # noqa: D102,ARG002
         self.records.append("on_module_node")
 
-    def on_node(self, *, node: ast.AST | ObjectNode) -> None:  # noqa: D102,ARG002
+    def on_node(self, *, node: ast.AST | ObjectNode, **kwargs: Any) -> None:  # noqa: D102,ARG002
         self.records.append("on_node")
 
 
 @pytest.mark.parametrize(
     "extension",
     [
-        # with module path
+        # With module path.
         "tests.test_extensions",
         {"tests.test_extensions": {"option": 0}},
-        # with extension path
+        # With extension path.
         "tests.test_extensions.ExtensionTest",
         {"tests.test_extensions.ExtensionTest": {"option": 0}},
-        # with filepath
+        # With filepath.
         "tests/test_extensions.py",
         {"tests/test_extensions.py": {"option": 0}},
-        # with filepath and extension name
+        # With filepath and extension name.
         "tests/test_extensions.py:ExtensionTest",
         {"tests/test_extensions.py:ExtensionTest": {"option": 0}},
-        # with instance
+        # With instance.
         ExtensionTest(option=0),
-        # with class
+        # With class.
         ExtensionTest,
-        # with absolute paths (esp. important to test for Windows)
+        # With absolute paths (esp. important to test for Windows).
         Path("tests/test_extensions.py").absolute().as_posix(),
         Path("tests/test_extensions.py:ExtensionTest").absolute().as_posix(),
     ],
@@ -94,7 +92,7 @@ def test_loading_extensions(extension: str | dict[str, dict[str, Any]] | Extensi
     Parameters:
         extension: Extension specification (parametrized).
     """
-    extensions = load_extensions([extension])
+    extensions = load_extensions(extension)
     loaded: ExtensionTest = extensions._extensions[0]  # type: ignore[assignment]
     # We cannot use isinstance here,
     # because loading from a filepath drops the parent `tests` package,
@@ -115,7 +113,7 @@ def test_extension_events() -> None:
             cattr = 1
             def method(self): ...
         """,
-        extensions=load_extensions([extension]),
+        extensions=load_extensions(extension),
     ):
         pass
     events = [

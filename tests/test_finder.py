@@ -8,9 +8,8 @@ from textwrap import dedent
 
 import pytest
 
-from griffe.dataclasses import Module
-from griffe.finder import ModuleFinder, NamespacePackage, Package, _handle_editable_module, _handle_pth_file
-from griffe.tests import temporary_pypackage
+from _griffe.finder import _handle_editable_module, _handle_pth_file
+from griffe import Module, ModuleFinder, NamespacePackage, Package, temporary_pypackage
 
 
 @pytest.mark.parametrize(
@@ -61,9 +60,10 @@ def test_find_pkg_style_namespace_packages(statement: str) -> None:
     Parameters:
         statement: The statement in the `__init__` module allowing to mark the package as namespace.
     """
-    with temporary_pypackage("namespace/package1") as tmp_package1, temporary_pypackage(
-        "namespace/package2",
-    ) as tmp_package2:
+    with (
+        temporary_pypackage("namespace/package1") as tmp_package1,
+        temporary_pypackage("namespace/package2") as tmp_package2,
+    ):
         tmp_package1.path.parent.joinpath("__init__.py").write_text(statement)
         tmp_package2.path.parent.joinpath("__init__.py").write_text(statement)
         finder = ModuleFinder(search_paths=[tmp_package1.tmpdir, tmp_package2.tmpdir])
@@ -128,27 +128,33 @@ def test_editables_file_handling(tmp_path: Path, editable_file_name: str) -> Non
     assert paths == [Path("src")]
 
 
-def test_setuptools_file_handling(tmp_path: Path) -> None:
+@pytest.mark.parametrize("annotation", ["", ": dict[str, str]"])
+def test_setuptools_file_handling(tmp_path: Path, annotation: str) -> None:
     """Assert editable modules by `setuptools` are handled.
 
     Parameters:
         tmp_path: Pytest fixture.
+        annotation: The type annotation of the MAPPING variable.
     """
     pth_file = tmp_path / "__editable__whatever.py"
-    pth_file.write_text("hello\nMAPPING = {'griffe': 'src/griffe'}")
+    pth_file.write_text(f"hello\nMAPPING{annotation} = {{'griffe': 'src/griffe'}}")
     paths = [sp.path for sp in _handle_editable_module(pth_file)]
     assert paths == [Path("src")]
 
 
-def test_setuptools_file_handling_multiple_paths(tmp_path: Path) -> None:
+@pytest.mark.parametrize("annotation", ["", ": dict[str, str]"])
+def test_setuptools_file_handling_multiple_paths(tmp_path: Path, annotation: str) -> None:
     """Assert editable modules by `setuptools` are handled when multiple packages are installed in the same editable.
 
     Parameters:
         tmp_path: Pytest fixture.
+        annotation: The type annotation of the MAPPING variable.
     """
     pth_file = tmp_path / "__editable__whatever.py"
     pth_file.write_text(
-        "hello=1\nMAPPING = {\n'griffe':\n 'src1/griffe', 'briffe':'src2/briffe'}\ndef printer():\n  print(hello)",
+        "hello=1\n"
+        f"MAPPING{annotation} = {{\n'griffe':\n 'src1/griffe', 'briffe':'src2/briffe'}}\n"
+        "def printer():\n  print(hello)",
     )
     paths = [sp.path for sp in _handle_editable_module(pth_file)]
     assert paths == [Path("src1"), Path("src2")]
@@ -164,10 +170,10 @@ def test_scikit_build_core_file_handling(tmp_path: Path) -> None:
     pth_file.write_text(
         "hello=1\ninstall({'whatever': '/path/to/whatever'}, {'whatever.else': '/else'}, None, False, True)",
     )
-    # the second dict is not handled: scikit-build-core puts these files
+    # The second dict is not handled: scikit-build-core puts these files
     # in a location that Griffe won't be able to discover anyway
     # (they don't respect standard package or namespace package layouts,
-    # and rely on dynamic meta path finder stuff)
+    # and rely on dynamic meta path finder stuff).
     paths = [sp.path for sp in _handle_editable_module(pth_file)]
     assert paths == [Path("/path/to/whatever")]
 
@@ -180,11 +186,11 @@ def test_meson_python_file_handling(tmp_path: Path) -> None:
     """
     pth_file = tmp_path / "_whatever_editable_loader.py"
     pth_file.write_text(
-        # the path in argument 2 suffixed with src must exist, so we pass '.'
+        # The path in argument 2 suffixed with src must exist, so we pass `.`.
         "hello=1\ninstall({'griffe', 'hello'}, '.', ['/tmp/ninja'], False)",
     )
     search_paths = _handle_editable_module(pth_file)
-    assert all(sp.always_scan_for == "griffe" for sp in search_paths)
+    assert all(sp.always_scan_for in {"griffe", "_griffe"} for sp in search_paths)
     paths = [sp.path for sp in search_paths]
     assert paths == [Path("src")]
 
@@ -286,7 +292,7 @@ def test_scanning_package_and_module_with_same_names(namespace_package: bool) ->
         # so we pass `.` and actually enter the temporary directory.
         path = Path(tmp_package.name)
         filepath: Path | list[Path] = [path] if namespace_package else path
-        old = os.getcwd()
+        old = Path.cwd()
         os.chdir(tmp_package.path.parent)
         try:
             finder = ModuleFinder(search_paths=[])
@@ -304,10 +310,10 @@ def test_scanning_package_and_module_with_same_names(namespace_package: bool) ->
 def test_not_finding_namespace_package_twice() -> None:
     """Deduplicate paths when finding namespace packages."""
     with temporary_pypackage("pkg", ["pkg/mod.py", "mod/mod.py"], init=False, inits=False) as tmp_package:
-        old = os.getcwd()
+        old = Path.cwd()
         os.chdir(tmp_package.tmpdir)
         try:
-            finder = ModuleFinder(search_paths=[Path("."), tmp_package.tmpdir])
+            finder = ModuleFinder(search_paths=[Path(), tmp_package.tmpdir])
             found = finder.find_package("pkg")
         finally:
             os.chdir(old)

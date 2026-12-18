@@ -7,12 +7,18 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from griffe.dataclasses import Attribute, Class, Docstring, Function, Module, Parameter, Parameters
-from griffe.docstrings.dataclasses import (
+from griffe import (
+    Attribute,
+    Class,
+    Docstring,
     DocstringSectionKind,
+    ExprName,
+    Function,
+    Module,
+    Parameter,
+    Parameters,
+    parse_docstring_annotation,
 )
-from griffe.docstrings.utils import parse_annotation
-from griffe.expressions import ExprName
 
 if TYPE_CHECKING:
     from tests.test_docstrings.helpers import ParserType
@@ -1047,7 +1053,7 @@ def test_parse_yields_tuple_in_iterator_or_generator(parse_numpy: ParserType, re
         docstring,
         parent=Function(
             "func",
-            returns=parse_annotation(return_annotation, Docstring("d", parent=Function("f"))),
+            returns=parse_docstring_annotation(return_annotation, Docstring("d", parent=Function("f"))),
         ),
     )
     yields = sections[1].value
@@ -1083,9 +1089,35 @@ def test_extract_yielded_type_with_single_return_item(parse_numpy: ParserType, r
         docstring,
         parent=Function(
             "func",
-            returns=parse_annotation(return_annotation, Docstring("d", parent=Function("f"))),
+            returns=parse_docstring_annotation(return_annotation, Docstring("d", parent=Function("f"))),
         ),
     )
+    yields = sections[1].value
+    assert yields[0].annotation.name == "int"
+
+
+def test_yield_section_in_property(parse_numpy: ParserType) -> None:
+    """No warnings when parsing Yields section in a property.
+
+    Parameters:
+        parse_numpy: Fixture parser.
+    """
+    docstring = """
+        Summary.
+
+        Yields
+        ------
+        :
+            A number.
+    """
+    sections, warnings = parse_numpy(
+        docstring,
+        parent=Attribute(
+            "prop",
+            annotation=parse_docstring_annotation("Iterator[int]", Docstring("d", parent=Attribute("a"))),
+        ),
+    )
+    assert not warnings
     yields = sections[1].value
     assert yields[0].annotation.name == "int"
 
@@ -1112,7 +1144,10 @@ def test_parse_receives_tuple_in_generator(parse_numpy: ParserType) -> None:
         docstring,
         parent=Function(
             "func",
-            returns=parse_annotation("Generator[..., tuple[int, float], ...]", Docstring("d", parent=Function("f"))),
+            returns=parse_docstring_annotation(
+                "Generator[..., tuple[int, float], ...]",
+                Docstring("d", parent=Function("f")),
+            ),
         ),
     )
     receives = sections[1].value
@@ -1147,7 +1182,7 @@ def test_extract_received_type_with_single_return_item(parse_numpy: ParserType, 
         docstring,
         parent=Function(
             "func",
-            returns=parse_annotation(return_annotation, Docstring("d", parent=Function("f"))),
+            returns=parse_docstring_annotation(return_annotation, Docstring("d", parent=Function("f"))),
         ),
     )
     receives = sections[1].value
@@ -1176,7 +1211,10 @@ def test_parse_returns_tuple_in_generator(parse_numpy: ParserType) -> None:
         docstring,
         parent=Function(
             "func",
-            returns=parse_annotation("Generator[..., ..., tuple[int, float]]", Docstring("d", parent=Function("f"))),
+            returns=parse_docstring_annotation(
+                "Generator[..., ..., tuple[int, float]]",
+                Docstring("d", parent=Function("f")),
+            ),
         ),
     )
     returns = sections[1].value
@@ -1255,7 +1293,7 @@ def test_trim_doctest_flags_basic_example(parse_numpy: ParserType, docstring: st
     assert len(sections[0].value) == 2
     assert not warnings
 
-    # verify that doctest flags have indeed been trimmed
+    # Verify that doctest flags have indeed been trimmed.
     example_str = sections[0].value[1][1]
     assert "# doctest: +SKIP" not in example_str
     assert "<BLANKLINE>" not in example_str
@@ -1290,7 +1328,7 @@ def test_trim_doctest_flags_multi_example(parse_numpy: ParserType) -> None:
     assert len(sections[0].value) == 4
     assert not warnings
 
-    # verify that doctest flags have indeed been trimmed
+    # Verify that doctest flags have indeed been trimmed.
     example_str = sections[0].value[1][1]
     assert "# doctest: +SKIP" not in example_str
     example_str = sections[0].value[3][1]
@@ -1312,4 +1350,24 @@ def test_parsing_choices(parse_numpy: ParserType) -> None:
     """
     sections, warnings = parse_numpy(docstring, trim_doctest_flags=True)
     assert sections[0].value[0].annotation == "'C', 'F', 'A'"
+    assert not warnings
+
+
+# =============================================================================================
+# Warnings
+def test_disabled_warnings(parse_numpy: ParserType) -> None:
+    """Assert warnings are disabled.
+
+    Parameters:
+        parse_numpy: Fixture parser.
+    """
+    docstring = """
+        Parameters
+        ----------
+        x :
+            X value.
+    """
+    _, warnings = parse_numpy(docstring, warnings=True)
+    assert warnings
+    _, warnings = parse_numpy(docstring, warnings=False)
     assert not warnings

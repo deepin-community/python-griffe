@@ -8,9 +8,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from griffe.cli import check
-from griffe.dataclasses import Module
-from griffe.loader import load_git
+from griffe import Module, check, load_git
 from tests import FIXTURES_DIR
 
 if TYPE_CHECKING:
@@ -37,7 +35,7 @@ def _copy_contents(src: Path, dst: Path) -> None:
             shutil.copy(src_path, dst_path)
 
 
-@pytest.fixture()
+@pytest.fixture
 def git_repo(tmp_path: Path) -> Path:
     """Fixture that creates a git repo with multiple tagged versions.
 

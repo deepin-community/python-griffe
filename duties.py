@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from contextlib import contextmanager
-from functools import partial
+from functools import partial, wraps
 from importlib.metadata import version as pkgversion
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterator
+from typing import TYPE_CHECKING, Any, Callable
 
-from duty import duty
-from duty.callables import coverage, lazy, mkdocs, mypy, pytest, ruff, safety
+from duty import duty, tools
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
     from duty.context import Context
 
 
@@ -26,15 +28,30 @@ PTY = not WINDOWS and not CI
 MULTIRUN = os.environ.get("MULTIRUN", "0") == "1"
 
 
-def pyprefix(title: str) -> str:  # noqa: D103
+def _pyprefix(title: str) -> str:
     if MULTIRUN:
         prefix = f"(python{sys.version_info.major}.{sys.version_info.minor})"
         return f"{prefix:14}{title}"
     return title
 
 
+def _not_from_insiders(func: Callable) -> Callable:
+    @wraps(func)
+    def wrapper(ctx: Context, *args: Any, **kwargs: Any) -> None:
+        origin = ctx.run("git config --get remote.origin.url", silent=True)
+        if "pawamoy-insiders/griffe" in origin:
+            ctx.run(
+                lambda: False,
+                title="Not running this task from insiders repository (do that from public repo instead!)",
+            )
+            return
+        func(ctx, *args, **kwargs)
+
+    return wrapper
+
+
 @contextmanager
-def material_insiders() -> Iterator[bool]:  # noqa: D103
+def _material_insiders() -> Iterator[bool]:
     if "+insiders" in pkgversion("mkdocs-material"):
         os.environ["MATERIAL_INSIDERS"] = "true"
         try:
@@ -45,24 +62,69 @@ def material_insiders() -> Iterator[bool]:  # noqa: D103
         yield False
 
 
+def _get_changelog_version() -> str:
+    changelog_version_re = re.compile(r"^## \[(\d+\.\d+\.\d+)\].*$")
+    with Path(__file__).parent.joinpath("CHANGELOG.md").open("r", encoding="utf8") as file:
+        return next(filter(bool, map(changelog_version_re.match, file))).group(1)  # type: ignore[union-attr]
+
+
 @duty
-def changelog(ctx: Context) -> None:
+def changelog(ctx: Context, bump: str = "") -> None:
     """Update the changelog in-place with latest commits.
 
+    ```bash
+    make changelog [bump=VERSION]
+    ```
+
+    Update the changelog in-place. The changelog task uses [git-changelog](https://pawamoy.github.io/git-changelog/)
+    to read Git commits and parse their messages to infer the new version based
+    on our [commit message convention][commit-message-convention].
+
+    The new version will be based on the types of the latest commits,
+    unless a specific version is provided with the `bump` parameter.
+
+    If the group of commits contains only bug fixes (`fix:`)
+    and/or commits that are not interesting for users (`chore:`, `style:`, etc.),
+    the changelog will gain a new **patch** entry.
+    It means that the new suggested version will be a patch bump
+    of the previous one: `0.1.1` becomes `0.1.2`.
+
+    If the group of commits contains at least one feature (`feat:`),
+    the changelog will gain a new **minor** entry.
+    It means that the new suggested version will be a minor bump
+    of the previous one: `0.1.1` becomes `0.2.0`.
+
+    If there is, in the group of commits, a commit whose body contains something like `Breaking change`,
+    the changelog will gain a new **major** entry, unless the version is still an "alpha" version (starting with 0),
+    in which case it gains a **minor** entry.
+    It means that the new suggested version will be a major bump
+    of the previous one: `1.2.1` becomes `2.0.0`, but `0.2.1` is only bumped up to `0.3.0`.
+    Moving from "alpha" status to "beta" or "stable" status is a choice left to the developers,
+    when they consider the package is ready for it.
+
+    The configuration for git-changelog is located at `config/git-changelog.toml`.
+
     Parameters:
-        ctx: The context instance (passed automatically).
+        bump: Bump option passed to git-changelog.
     """
-    from git_changelog.cli import main as git_changelog
+    ctx.run(tools.git_changelog(bump=bump or None), title="Updating changelog")
+    ctx.run(tools.yore.check(bump=bump or _get_changelog_version()), title="Checking legacy code")
 
-    ctx.run(git_changelog, args=[[]], title="Updating changelog")
 
-
-@duty(pre=["check_quality", "check_types", "check_docs", "check_dependencies", "check-api"])
-def check(ctx: Context) -> None:  # noqa: ARG001
+@duty(pre=["check-quality", "check-types", "check-docs", "check-api"])
+def check(ctx: Context) -> None:
     """Check it all!
 
-    Parameters:
-        ctx: The context instance (passed automatically).
+    ```bash
+    make check
+    ```
+
+    Composite command to run all the check commands:
+
+    - [`check-quality`][], to check the code quality on all Python versions
+    - [`check-types`][], to type-check the code on all Python versions
+    - [`check-docs`][], to check the docs on all Python versions
+    - [`check-api`][], to check for API breaking changes
     """
 
 
@@ -70,34 +132,67 @@ def check(ctx: Context) -> None:  # noqa: ARG001
 def check_quality(ctx: Context) -> None:
     """Check the code quality.
 
-    Parameters:
-        ctx: The context instance (passed automatically).
+    ```bash
+    make check-quality
+    ```
+
+    Check the code quality using [Ruff](https://astral.sh/ruff).
+
+    The configuration for Ruff is located at `config/ruff.toml`.
+    In this file, you can deactivate rules or activate others to customize your analysis.
+    Rule identifiers always start with one or more capital letters, like `D`, `S` or `BLK`,
+    then followed by a number.
+
+    You can ignore a rule on a specific code line by appending
+    a `noqa` comment ("no quality analysis/assurance"):
+
+    ```python title="src/your_package/module.py"
+    print("a code line that triggers a Ruff warning")  # noqa: ID
+    ```
+
+    ...where ID is the identifier of the rule you want to ignore for this line.
+
+    Example:
+        ```python title="src/your_package/module.py"
+        import subprocess
+        ```
+
+        ```console
+        $ make check-quality
+        ✗ Checking code quality (1)
+        > ruff check --config=config/ruff.toml src/ tests/ scripts/
+        src/your_package/module.py:2:1: S404 Consider possible security implications associated with subprocess module.
+        ```
+
+        Now add a comment to ignore this warning.
+
+        ```python title="src/your_package/module.py"
+        import subprocess  # noqa: S404
+        ```
+
+        ```console
+        $ make check-quality
+        ✓ Checking code quality
+        ```
+
+        You can disable multiple different warnings on a single line
+        by separating them with commas, for example `# noqa: D300,D301`.
+
+    You can disable a warning globally by adding its ID
+    into the list in `config/ruff.toml`.
+
+    You can also disable warnings per file, like so:
+
+    ```toml title="config/ruff.toml"
+    [per-file-ignores]
+    "src/your_package/your_module.py" = [
+        "T201",  # Print statement
+    ]
+    ```
     """
     ctx.run(
-        ruff.check(*PY_SRC_LIST, config="config/ruff.toml"),
-        title=pyprefix("Checking code quality"),
-        command=f"ruff check --config config/ruff.toml {PY_SRC}",
-    )
-
-
-@duty
-def check_dependencies(ctx: Context) -> None:
-    """Check for vulnerabilities in dependencies.
-
-    Parameters:
-        ctx: The context instance (passed automatically).
-    """
-    # retrieve the list of dependencies
-    requirements = ctx.run(
-        ["uv", "pip", "freeze"],
-        silent=True,
-        allow_overrides=False,
-    )
-
-    ctx.run(
-        safety.check(requirements),
-        title="Checking dependencies",
-        command="uv pip freeze | safety check --stdin",
+        tools.ruff.check(*PY_SRC_LIST, config="config/ruff.toml"),
+        title=_pyprefix("Checking code quality"),
     )
 
 
@@ -105,16 +200,25 @@ def check_dependencies(ctx: Context) -> None:
 def check_docs(ctx: Context) -> None:
     """Check if the documentation builds correctly.
 
-    Parameters:
-        ctx: The context instance (passed automatically).
+    ```bash
+    make check-docs
+    ```
+
+    Build the docs with [MkDocs](https://www.mkdocs.org/) in strict mode.
+
+    The configuration for MkDocs is located at `mkdocs.yml`.
+
+    This task builds the documentation with strict behavior:
+    any warning will be considered an error and the command will fail.
+    The warnings/errors can be about incorrect docstring format,
+    or invalid cross-references.
     """
     Path("htmlcov").mkdir(parents=True, exist_ok=True)
     Path("htmlcov/index.html").touch(exist_ok=True)
-    with material_insiders():
+    with _material_insiders():
         ctx.run(
-            mkdocs.build(strict=True, verbose=True),
-            title=pyprefix("Building documentation"),
-            command="mkdocs build -vs",
+            tools.mkdocs.build(strict=True, verbose=True),
+            title=_pyprefix("Building documentation"),
         )
 
 
@@ -122,87 +226,132 @@ def check_docs(ctx: Context) -> None:
 def check_types(ctx: Context) -> None:
     """Check that the code is correctly typed.
 
-    Parameters:
-        ctx: The context instance (passed automatically).
+    ```bash
+    make check-types
+    ```
+
+    Run type-checking on the code with [Mypy](https://mypy.readthedocs.io/).
+
+    The configuration for Mypy is located at `config/mypy.ini`.
+
+    If you cannot or don't know how to fix a typing error in your code,
+    as a last resort you can ignore this specific error with a comment:
+
+    ```python title="src/your_package/module.py"
+    print("a code line that triggers a Mypy warning")  # type: ignore[ID]
+    ```
+
+    ...where ID is the name of the warning.
+
+    Example:
+        ```python title="src/your_package/module.py"
+        result = data_dict.get(key, None).value
+        ```
+
+        ```console
+        $ make check-types
+        ✗ Checking types (1)
+        > mypy --config-file=config/mypy.ini src/ tests/ scripts/
+        src/your_package/module.py:2:1: Item "None" of "Data | None" has no attribute "value" [union-attr]
+        ```
+
+        Now add a comment to ignore this warning.
+
+        ```python title="src/your_package/module.py"
+        result = data_dict.get(key, None).value  # type: ignore[union-attr]
+        ```
+
+        ```console
+        $ make check-types
+        ✓ Checking types
+        ```
     """
+    os.environ["FORCE_COLOR"] = "1"
     ctx.run(
-        mypy.run(*PY_SRC_LIST, config_file="config/mypy.ini"),
-        title=pyprefix("Type-checking"),
-        command=f"mypy --config-file config/mypy.ini {PY_SRC}",
+        tools.mypy(*PY_SRC_LIST, config_file="config/mypy.ini"),
+        title=_pyprefix("Type-checking"),
     )
 
 
 @duty
-def check_api(ctx: Context) -> None:
+def check_api(ctx: Context, *cli_args: str) -> None:
     """Check for API breaking changes.
 
-    Parameters:
-        ctx: The context instance (passed automatically).
-    """
-    from griffe.cli import check as g_check
+    ```bash
+    make check-api
+    ```
 
-    griffe_check = lazy(g_check, name="griffe.check")
+    Compare the current code to the latest version (Git tag)
+    using [Griffe](https://mkdocstrings.github.io/griffe/),
+    to search for API breaking changes since latest version.
+    It is set to allow failures, and is more about providing information
+    than preventing CI to pass.
+
+    Parameters:
+        *cli_args: Additional Griffe CLI arguments.
+    """
     ctx.run(
-        griffe_check("griffe", search_paths=["src"], color=True),
+        tools.griffe.check("griffe", search=["src"], color=True).add_args(*cli_args),
         title="Checking for API breaking changes",
-        command="griffe check -ssrc griffe",
         nofail=True,
     )
 
 
-@duty(silent=True)
-def clean(ctx: Context) -> None:
-    """Delete temporary files.
-
-    Parameters:
-        ctx: The context instance (passed automatically).
-    """
-    ctx.run("rm -rf .coverage*")
-    ctx.run("rm -rf .mypy_cache")
-    ctx.run("rm -rf .pytest_cache")
-    ctx.run("rm -rf tests/.pytest_cache")
-    ctx.run("rm -rf build")
-    ctx.run("rm -rf dist")
-    ctx.run("rm -rf htmlcov")
-    ctx.run("rm -rf pip-wheel-metadata")
-    ctx.run("rm -rf site")
-    ctx.run("find . -type d -name __pycache__ | xargs rm -rf")
-    ctx.run("find . -name '*.rej' -delete")
-
-
 @duty
-def docs(ctx: Context, host: str = "127.0.0.1", port: int = 8000) -> None:
+def docs(ctx: Context, *cli_args: str, host: str = "127.0.0.1", port: int = 8000) -> None:
     """Serve the documentation (localhost:8000).
 
+    ```bash
+    make docs
+    ```
+
+    This task uses [MkDocs](https://www.mkdocs.org/) to serve the documentation locally.
+
     Parameters:
-        ctx: The context instance (passed automatically).
+        *cli_args: Additional MkDocs CLI arguments.
         host: The host to serve the docs from.
         port: The port to serve the docs on.
     """
-    with material_insiders():
+    with _material_insiders():
         ctx.run(
-            mkdocs.serve(dev_addr=f"{host}:{port}"),
+            tools.mkdocs.serve(dev_addr=f"{host}:{port}").add_args(*cli_args),
             title="Serving documentation",
             capture=False,
         )
 
 
 @duty
-def docs_deploy(ctx: Context) -> None:
-    """Deploy the documentation on GitHub pages.
+def docs_deploy(ctx: Context, *, force: bool = False) -> None:
+    """Deploy the documentation to GitHub pages.
+
+    ```bash
+    make docs-deploy
+    ```
+
+    Use [MkDocs](https://www.mkdocs.org/) to build and deploy the documentation to GitHub pages.
 
     Parameters:
-        ctx: The context instance (passed automatically).
+        force: Whether to force deployment, even from non-Insiders version.
     """
     os.environ["DEPLOY"] = "true"
-    with material_insiders() as insiders:
+    with _material_insiders() as insiders:
         if not insiders:
             ctx.run(lambda: False, title="Not deploying docs without Material for MkDocs Insiders!")
-        origin = ctx.run("git config --get remote.origin.url", silent=True)
+        origin = ctx.run("git config --get remote.origin.url", silent=True, allow_overrides=False)
         if "pawamoy-insiders/griffe" in origin:
-            ctx.run("git remote add upstream git@github.com:mkdocstrings/griffe", silent=True, nofail=True)
             ctx.run(
-                mkdocs.gh_deploy(remote_name="upstream", force=True),
+                "git remote add upstream git@github.com:mkdocstrings/griffe",
+                silent=True,
+                nofail=True,
+                allow_overrides=False,
+            )
+            ctx.run(
+                tools.mkdocs.gh_deploy(remote_name="upstream", force=True),
+                title="Deploying documentation",
+            )
+        elif force:
+            ctx.run(
+                tools.mkdocs.gh_deploy(force=True),
                 title="Deploying documentation",
             )
         else:
@@ -217,70 +366,141 @@ def docs_deploy(ctx: Context) -> None:
 def format(ctx: Context) -> None:
     """Run formatting tools on the code.
 
-    Parameters:
-        ctx: The context instance (passed automatically).
+    ```bash
+    make format
+    ```
+
+    Format the code with [Ruff](https://astral.sh/ruff).
+    This command will also automatically fix some coding issues when possible.
     """
     ctx.run(
-        ruff.check(*PY_SRC_LIST, config="config/ruff.toml", fix_only=True, exit_zero=True),
+        tools.ruff.check(*PY_SRC_LIST, config="config/ruff.toml", fix_only=True, exit_zero=True),
         title="Auto-fixing code",
     )
-    ctx.run(ruff.format(*PY_SRC_LIST, config="config/ruff.toml"), title="Formatting code")
+    ctx.run(tools.ruff.format(*PY_SRC_LIST, config="config/ruff.toml"), title="Formatting code")
 
 
-@duty(post=["docs-deploy"])
-def release(ctx: Context, version: str) -> None:
-    """Release a new Python package.
+@duty
+def build(ctx: Context) -> None:
+    """Build source and wheel distributions.
+
+    ```bash
+    make build
+    ```
+
+    Build distributions of your project for the current version.
+    The build task uses the [`build` tool](https://build.pypa.io/en/stable/)
+    to build `.tar.gz` (Gzipped sources archive) and `.whl` (wheel) distributions
+    of your project in the `dist` directory.
+    """
+    ctx.run(
+        tools.build(),
+        title="Building source and wheel distributions",
+        pty=PTY,
+    )
+
+
+@duty
+@_not_from_insiders
+def publish(ctx: Context) -> None:
+    """Publish source and wheel distributions to PyPI.
+
+    ```bash
+    make publish
+    ```
+
+    Publish the source and wheel distributions of your project to PyPI
+    using [Twine](https://twine.readthedocs.io/).
+    """
+    if not Path("dist").exists():
+        ctx.run("false", title="No distribution files found")
+    dists = [str(dist) for dist in Path("dist").iterdir()]
+    ctx.run(
+        tools.twine.upload(*dists, skip_existing=True),
+        title="Publishing source and wheel distributions to PyPI",
+        pty=PTY,
+    )
+
+
+@duty(post=["build", "publish", "docs-deploy"])
+@_not_from_insiders
+def release(ctx: Context, version: str = "") -> None:
+    """Release a new version of the project.
+
+    ```bash
+    make release [version=VERSION]
+    ```
+
+    This task will:
+
+    - Stage changes to `pyproject.toml` and `CHANGELOG.md`
+    - Commit the changes with a message like `chore: Prepare release 1.0.0`
+    - Tag the commit with the new version number
+    - Push the commit and the tag to the remote repository
+    - Build source and wheel distributions
+    - Publish the distributions to PyPI
+    - Deploy the documentation to GitHub pages
 
     Parameters:
-        ctx: The context instance (passed automatically).
-        version: The new version number to use.
+        version: The new version number to use. If not provided, you will be prompted for it.
     """
-    origin = ctx.run("git config --get remote.origin.url", silent=True)
-    if "pawamoy-insiders/griffe" in origin:
-        ctx.run(
-            lambda: False,
-            title="Not releasing from insiders repository (do that from public repo instead!)",
-        )
+    if not (version := (version or input("> Version to release: ")).strip()):
+        ctx.run("false", title="A version must be provided")
     ctx.run("git add pyproject.toml CHANGELOG.md", title="Staging files", pty=PTY)
     ctx.run(["git", "commit", "-m", f"chore: Prepare release {version}"], title="Committing changes", pty=PTY)
     ctx.run(f"git tag {version}", title="Tagging commit", pty=PTY)
     ctx.run("git push", title="Pushing commits", pty=False)
     ctx.run("git push --tags", title="Pushing tags", pty=False)
-    ctx.run("pyproject-build", title="Building dist/wheel", pty=PTY)
-    ctx.run("twine upload --skip-existing dist/*", title="Publishing version", pty=PTY)
 
 
-@duty(silent=True, aliases=["coverage"])
-def cov(ctx: Context) -> None:
+@duty(silent=True, aliases=["cov"])
+def coverage(ctx: Context) -> None:
     """Report coverage as text and HTML.
 
-    Parameters:
-        ctx: The context instance (passed automatically).
+    ```bash
+    make coverage
+    ```
+
+    Combine coverage data from multiple test runs with [Coverage.py](https://coverage.readthedocs.io/),
+    then generate an HTML report into the `htmlcov` directory,
+    and print a text report in the console.
     """
-    ctx.run(coverage.combine, nofail=True)
-    ctx.run(coverage.report(rcfile="config/coverage.ini"), capture=False)
-    ctx.run(coverage.html(rcfile="config/coverage.ini"))
+    ctx.run(tools.coverage.combine(), nofail=True)
+    ctx.run(tools.coverage.report(rcfile="config/coverage.ini"), capture=False)
+    ctx.run(tools.coverage.html(rcfile="config/coverage.ini"))
 
 
 @duty
-def test(ctx: Context, match: str = "") -> None:
+def test(ctx: Context, *cli_args: str, match: str = "") -> None:
     """Run the test suite.
 
+    ```bash
+    make test [match=EXPR]
+    ```
+
+    Run the test suite with [Pytest](https://docs.pytest.org/) and plugins.
+    Code source coverage is computed thanks to
+    [coveragepy](https://coverage.readthedocs.io/en/coverage-5.1/).
+
     Parameters:
-        ctx: The context instance (passed automatically).
+        *cli_args: Additional Pytest CLI arguments.
         match: A pytest expression to filter selected tests.
     """
     py_version = f"{sys.version_info.major}{sys.version_info.minor}"
     os.environ["COVERAGE_FILE"] = f".coverage.{py_version}"
     ctx.run(
-        pytest.run("-n", "auto", "tests", config_file="config/pytest.ini", select=match, color="yes", verbosity=10),
-        title=pyprefix("Running tests"),
-        command=f"pytest -c config/pytest.ini -n auto -k{match!r} --color=yes tests",
+        tools.pytest(
+            "tests",
+            config_file="config/pytest.ini",
+            select=match,
+            color="yes",
+        ).add_args("-n", "auto", *cli_args),
+        title=_pyprefix("Running tests"),
     )
 
 
-class Seeds(list):  # noqa: D101
-    def __init__(self, cli_value: str = "") -> None:  # noqa: D107
+class _Seeds(list):
+    def __init__(self, cli_value: str = "") -> None:
         if cli_value:
             self.extend(int(seed) for seed in cli_value.split(","))
 
@@ -292,14 +512,14 @@ def fuzz(
     size: int = 20,
     min_seed: int = 0,
     max_seed: int = 1_000_000,
-    seeds: Seeds = Seeds(),  # noqa: B008
+    seeds: _Seeds = _Seeds(),  # noqa: B008
 ) -> None:
     """Fuzz Griffe against generated Python code.
 
     Parameters:
         ctx: The context instance (passed automatically).
         size: The size of the case set (number of cases to test).
-        seeds: Seeds to test or exclude.
+        seeds: Seeds to test or exclude (comma-separated integers).
         min_seed: Minimum value for the seeds range.
         max_seed: Maximum value for the seeds range.
     """
@@ -310,7 +530,7 @@ def fuzz(
     from pysource_codegen import generate
     from pysource_minimize import minimize
 
-    from griffe.agents.visitor import visit
+    from griffe import visit
 
     warnings.simplefilter("ignore", SyntaxWarning)
 
@@ -343,28 +563,3 @@ def fuzz(
     seeds = seeds or sample(range(min_seed, max_seed + 1), size)  # type: ignore[assignment]
     for seed in seeds:
         ctx.run(test_seed, args=[seed, revisit], title=f"Visiting code generated with seed {seed}")
-
-
-@duty
-def vscode(ctx: Context) -> None:
-    """Configure VSCode.
-
-    This task will overwrite the following files,
-    so make sure to back them up:
-
-    - `.vscode/launch.json`
-    - `.vscode/settings.json`
-    - `.vscode/tasks.json`
-
-    Parameters:
-        ctx: The context instance (passed automatically).
-    """
-
-    def update_config(filename: str) -> None:
-        source_file = Path("config", "vscode", filename)
-        target_file = Path(".vscode", filename)
-        target_file.parent.mkdir(exist_ok=True)
-        target_file.write_text(source_file.read_text())
-
-    for filename in ("launch.json", "settings.json", "tasks.json"):
-        ctx.run(update_config, args=[filename], title=f"Update .vscode/{filename}")

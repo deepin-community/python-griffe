@@ -6,8 +6,7 @@ from textwrap import dedent
 
 import pytest
 
-from griffe.loader import GriffeLoader
-from griffe.tests import temporary_pypackage, temporary_visited_module, temporary_visited_package
+from griffe import GriffeLoader, temporary_pypackage, temporary_visited_module, temporary_visited_package
 
 
 def test_not_defined_at_runtime() -> None:
@@ -23,9 +22,9 @@ def test_not_defined_at_runtime() -> None:
                 from package.module_b import CONST_B
                 from package.module_c import CONST_C
 
-                if typing.TYPE_CHECKING:  # always false
+                if typing.TYPE_CHECKING:  # Always false.
                     from package.module_b import TYPE_B
-                if TYPE_CHECKING:  # always false
+                if TYPE_CHECKING:  # Always false.
                     from package.module_c import TYPE_C
                 """,
             ),
@@ -44,29 +43,29 @@ def test_not_defined_at_runtime() -> None:
 @pytest.mark.parametrize(
     ("decorator", "labels"),
     [
-        ("property", {"property"}),
-        ("staticmethod", {"staticmethod"}),
-        ("classmethod", {"classmethod"}),
-        ("functools.cache", {"cached"}),
-        ("cache", {"cached"}),
-        ("functools.cached_property", {"cached", "property"}),
-        ("cached_property", {"cached", "property"}),
-        ("functools.lru_cache", {"cached"}),
-        ("functools.lru_cache(maxsize=8)", {"cached"}),
-        ("lru_cache", {"cached"}),
-        ("lru_cache(maxsize=8)", {"cached"}),
-        ("abc.abstractmethod", {"abstractmethod"}),
-        ("abstractmethod", {"abstractmethod"}),
-        ("dataclasses.dataclass", {"dataclass"}),
-        ("dataclass", {"dataclass"}),
+        ("property", ("property",)),
+        ("staticmethod", ("staticmethod",)),
+        ("classmethod", ("classmethod",)),
+        ("functools.cache", ("cached",)),
+        ("cache", ("cached",)),
+        ("functools.cached_property", ("cached", "property")),
+        ("cached_property", ("cached", "property")),
+        ("functools.lru_cache", ("cached",)),
+        ("functools.lru_cache(maxsize=8)", ("cached",)),
+        ("lru_cache", ("cached",)),
+        ("lru_cache(maxsize=8)", ("cached",)),
+        ("abc.abstractmethod", ("abstractmethod",)),
+        ("abstractmethod", ("abstractmethod",)),
+        ("dataclasses.dataclass", ("dataclass",)),
+        ("dataclass", ("dataclass",)),
     ],
 )
-def test_set_function_labels_using_decorators(decorator: str, labels: set[str]) -> None:
+def test_set_function_labels_using_decorators(decorator: str, labels: tuple[str, ...]) -> None:
     """Assert decorators are used to set labels on functions.
 
     Parameters:
         decorator: A parametrized decorator.
-        labels: The parametrized set of expected labels.
+        labels: The parametrized tuple of expected labels.
     """
     code = f"""
         import abc
@@ -82,22 +81,22 @@ def test_set_function_labels_using_decorators(decorator: str, labels: set[str]) 
                 return 0
     """
     with temporary_visited_module(code) as module:
-        assert module["A.f"].has_labels(labels)
+        assert module["A.f"].has_labels(*labels)
 
 
 @pytest.mark.parametrize(
     ("decorator", "labels"),
     [
-        ("dataclasses.dataclass", {"dataclass"}),
-        ("dataclass", {"dataclass"}),
+        ("dataclasses.dataclass", ("dataclass",)),
+        ("dataclass", ("dataclass",)),
     ],
 )
-def test_set_class_labels_using_decorators(decorator: str, labels: set[str]) -> None:
+def test_set_class_labels_using_decorators(decorator: str, labels: tuple[str, ...]) -> None:
     """Assert decorators are used to set labels on classes.
 
     Parameters:
         decorator: A parametrized decorator.
-        labels: The parametrized set of expected labels.
+        labels: The parametrized tuple of expected labels.
     """
     code = f"""
         import dataclasses
@@ -107,7 +106,7 @@ def test_set_class_labels_using_decorators(decorator: str, labels: set[str]) -> 
         class A: ...
     """
     with temporary_visited_module(code) as module:
-        assert module["A"].has_labels(labels)
+        assert module["A"].has_labels(*labels)
 
 
 def test_handle_property_setter_and_deleter() -> None:
@@ -126,7 +125,7 @@ def test_handle_property_setter_and_deleter() -> None:
             def thing(self): del self._thing
     """
     with temporary_visited_module(code) as module:
-        assert module["A.thing"].has_labels(["property", "writable", "deletable"])
+        assert module["A.thing"].has_labels("property", "writable", "deletable")
         assert module["A.thing"].setter.is_function
         assert module["A.thing"].deleter.is_function
 
@@ -173,15 +172,19 @@ def test_handle_typing_overaload(decorator: str) -> None:
 @pytest.mark.parametrize(
     "statements",
     [
-        """__all__ = moda_all + modb_all + modc_all + ["CONST_INIT"]""",
+        """__all__ = ["CONST_INIT"] + moda_all + modb_all + modc_all""",
         """__all__ = ["CONST_INIT", *moda_all, *modb_all, *modc_all]""",
         """
         __all__ = ["CONST_INIT"]
         __all__ += moda_all + modb_all + modc_all
         """,
         """
-        __all__ = moda_all + modb_all + modc_all
-        __all__ += ["CONST_INIT"]
+        __all__ = ["CONST_INIT"] + moda_all + modb_all
+        __all__ += modc_all
+        """,
+        """
+        __all__ = ["CONST_INIT"] + moda_all + modb_all
+        __all__ += [*modc_all]
         """,
         """
         __all__ = ["CONST_INIT"]
@@ -216,7 +219,7 @@ def test_parse_complex__all__assignments(statements: str) -> None:
         package = loader.load(tmp_package.name)
         loader.resolve_aliases()
 
-        assert package.exports == {"CONST_INIT", "CONST_A", "CONST_B", "CONST_C"}
+        assert package.exports == ["CONST_INIT", "CONST_A", "CONST_B", "CONST_C"]
 
 
 def test_dont_crash_on_nested_functions_in_init() -> None:
@@ -361,3 +364,28 @@ def test_visiting_relative_imports_triggering_cyclic_aliases() -> None:
         assert "a" not in pkg.imports
         assert "b" in pkg["a"].imports
         assert pkg["a"].imports["b"] == "pkg.b"
+
+
+def test_parse_attributes_in__all__() -> None:
+    """Parse attributes in `__all__`."""
+    with temporary_visited_package(
+        "package",
+        {
+            "__init__.py": "from package import module\n__all__ = module.__all__",
+            "module.py": "def hello(): ...\n__all__ = ['hello']",
+        },
+    ) as package:
+        assert "hello" in package.exports  # type: ignore[operator]
+
+
+def test_parse_deep_attributes_in__all__() -> None:
+    """Parse deep attributes in `__all__`."""
+    with temporary_visited_package(
+        "package",
+        {
+            "__init__.py": "from package import subpackage\n__all__ = subpackage.module.__all__",
+            "subpackage/__init__.py": "from package.subpackage import module",
+            "subpackage/module.py": "def hello(): ...\n__all__ = ['hello']",
+        },
+    ) as package:
+        assert "hello" in package.exports  # type: ignore[operator]
