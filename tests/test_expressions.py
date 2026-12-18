@@ -6,10 +6,7 @@ import ast
 
 import pytest
 
-from griffe.dataclasses import Module
-from griffe.docstrings.parsers import Parser
-from griffe.expressions import get_expression
-from griffe.tests import temporary_visited_module
+from griffe import Module, Parser, get_expression, temporary_visited_module
 from tests.test_nodes import syntax_examples
 
 
@@ -88,3 +85,28 @@ def test_expressions(code: str) -> None:
     top_node = compile(code, filename="<>", mode="exec", flags=ast.PyCF_ONLY_AST, optimize=2)
     expression = get_expression(top_node.body[0].value, parent=Module("module"))  # type: ignore[attr-defined]
     assert str(expression) == code
+
+
+def test_length_one_tuple_as_string() -> None:
+    """Length-1 tuples must have a trailing comma."""
+    code = "x = ('a',)"
+    with temporary_visited_module(code) as module:
+        assert str(module["x"].value) == "('a',)"
+
+
+def test_resolving_init_parameter() -> None:
+    """Instance attribute values should resolve to matching parameters.
+
+    They must not resolve to the member of the same name in the same class,
+    or to objects with the same name in higher scopes.
+    """
+    with temporary_visited_module(
+        """
+        x = 1
+
+        class Class:
+            def __init__(self, x: int):
+                self.x: int = x
+        """,
+    ) as module:
+        assert module["Class.x"].value.canonical_path == "module.Class(x)"

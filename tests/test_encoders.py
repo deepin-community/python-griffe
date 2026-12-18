@@ -7,8 +7,7 @@ import json
 import pytest
 from jsonschema import ValidationError, validate
 
-from griffe.dataclasses import Function, Module, Object
-from griffe.loader import GriffeLoader
+from griffe import Function, GriffeLoader, Module, Object
 
 
 def test_minimal_data_is_enough() -> None:
@@ -53,6 +52,6 @@ def test_json_schema() -> None:
     module = loader.load("griffe")
     loader.resolve_aliases()
     data = json.loads(module.as_json(full=True))
-    with open("docs/schema.json") as f:
+    with open("docs/schema.json") as f:  # noqa: PTH123
         schema = json.load(f)
     validate(data, schema)

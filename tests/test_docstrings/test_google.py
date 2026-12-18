@@ -7,10 +7,21 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from griffe.dataclasses import Attribute, Class, Docstring, Function, Module, Parameter, Parameters
-from griffe.docstrings.dataclasses import DocstringReturn, DocstringSectionKind
-from griffe.docstrings.utils import parse_annotation
-from griffe.expressions import ExprName
+from griffe import (
+    Attribute,
+    Class,
+    Docstring,
+    DocstringReceive,
+    DocstringReturn,
+    DocstringSectionKind,
+    DocstringYield,
+    ExprName,
+    Function,
+    Module,
+    Parameter,
+    Parameters,
+    parse_docstring_annotation,
+)
 
 if TYPE_CHECKING:
     from tests.test_docstrings.helpers import ParserType
@@ -233,7 +244,7 @@ def test_parse_without_parent(parse_google: ParserType) -> None:
     )
 
     assert len(sections) == 4
-    assert len(warnings) == 6  # missing annotations for parameters and return
+    assert len(warnings) == 6  # Missing annotations for parameters and return.
     for warning in warnings[:-1]:
         assert "parameter" in warning
     assert "return" in warnings[-1]
@@ -765,7 +776,7 @@ def test_parameter_line_without_colon(parse_google: ParserType) -> None:
     """
 
     sections, warnings = parse_google(docstring)
-    assert len(sections) == 0  # empty sections are discarded
+    assert len(sections) == 0  # Empty sections are discarded.
     assert len(warnings) == 1
     assert "pair" in warnings[0]
 
@@ -782,7 +793,7 @@ def test_parameter_line_without_colon_keyword_only(parse_google: ParserType) -> 
     """
 
     sections, warnings = parse_google(docstring)
-    assert len(sections) == 0  # empty sections are discarded
+    assert len(sections) == 0  # Empty sections are discarded.
     assert len(warnings) == 1
     assert "pair" in warnings[0]
 
@@ -961,7 +972,7 @@ def test_parse_yields_tuple_in_iterator_or_generator(parse_google: ParserType, r
         docstring,
         parent=Function(
             "func",
-            returns=parse_annotation(return_annotation, Docstring("d", parent=Function("f"))),
+            returns=parse_docstring_annotation(return_annotation, Docstring("d", parent=Function("f"))),
         ),
     )
     yields = sections[1].value
@@ -995,9 +1006,33 @@ def test_extract_yielded_type_with_single_return_item(parse_google: ParserType, 
         docstring,
         parent=Function(
             "func",
-            returns=parse_annotation(return_annotation, Docstring("d", parent=Function("f"))),
+            returns=parse_docstring_annotation(return_annotation, Docstring("d", parent=Function("f"))),
         ),
     )
+    yields = sections[1].value
+    assert yields[0].annotation.name == "int"
+
+
+def test_yield_section_in_property(parse_google: ParserType) -> None:
+    """No warnings when parsing Yields section in a property.
+
+    Parameters:
+        parse_google: Fixture parser.
+    """
+    docstring = """
+        Summary.
+
+        Yields:
+            A number.
+    """
+    sections, warnings = parse_google(
+        docstring,
+        parent=Attribute(
+            "prop",
+            annotation=parse_docstring_annotation("Iterator[int]", Docstring("d", parent=Attribute("a"))),
+        ),
+    )
+    assert not warnings
     yields = sections[1].value
     assert yields[0].annotation.name == "int"
 
@@ -1021,7 +1056,10 @@ def test_parse_receives_tuple_in_generator(parse_google: ParserType) -> None:
         docstring,
         parent=Function(
             "func",
-            returns=parse_annotation("Generator[..., tuple[int, float], ...]", Docstring("d", parent=Function("f"))),
+            returns=parse_docstring_annotation(
+                "Generator[..., tuple[int, float], ...]",
+                Docstring("d", parent=Function("f")),
+            ),
         ),
     )
     receives = sections[1].value
@@ -1054,7 +1092,7 @@ def test_extract_received_type_with_single_return_item(parse_google: ParserType,
         docstring,
         parent=Function(
             "func",
-            returns=parse_annotation(return_annotation, Docstring("d", parent=Function("f"))),
+            returns=parse_docstring_annotation(return_annotation, Docstring("d", parent=Function("f"))),
         ),
     )
     receives = sections[1].value
@@ -1080,7 +1118,10 @@ def test_parse_returns_tuple_in_generator(parse_google: ParserType) -> None:
         docstring,
         parent=Function(
             "func",
-            returns=parse_annotation("Generator[..., ..., tuple[int, float]]", Docstring("d", parent=Function("f"))),
+            returns=parse_docstring_annotation(
+                "Generator[..., ..., tuple[int, float]]",
+                Docstring("d", parent=Function("f")),
+            ),
         ),
     )
     returns = sections[1].value
@@ -1243,7 +1284,7 @@ def test_trim_doctest_flags_basic_example(parse_google: ParserType, docstring: s
     assert len(sections[0].value) == 2
     assert not warnings
 
-    # verify that doctest flags have indeed been trimmed
+    # Verify that doctest flags have indeed been trimmed.
     example_str = sections[0].value[1][1]
     assert "# doctest: +SKIP" not in example_str
     assert "<BLANKLINE>" not in example_str
@@ -1276,7 +1317,7 @@ def test_trim_doctest_flags_multi_example(parse_google: ParserType) -> None:
     assert len(sections[0].value) == 4
     assert not warnings
 
-    # verify that doctest flags have indeed been trimmed
+    # Verify that doctest flags have indeed been trimmed.
     example_str = sections[0].value[1][1]
     assert "# doctest: +SKIP" not in example_str
     example_str = sections[0].value[3][1]
@@ -1343,7 +1384,7 @@ def test_parse_returns_multiple_items(
         expected: The expected value of the parsed Returns section.
     """
     parent = (
-        Function("func", returns=parse_annotation(return_annotation, Docstring("d", parent=Function("f"))))
+        Function("func", returns=parse_docstring_annotation(return_annotation, Docstring("d", parent=Function("f"))))
         if return_annotation is not None
         else None
     )
@@ -1356,6 +1397,148 @@ def test_parse_returns_multiple_items(
     sections, _ = parse_google(
         docstring,
         returns_multiple_items=returns_multiple_items,
+        parent=parent,
+    )
+
+    assert len(sections) == 1
+    assert len(sections[0].value) == len(expected)
+
+    for annotated, expected_ in zip(sections[0].value, expected):
+        assert annotated.name == expected_.name
+        assert str(annotated.annotation) == str(expected_.annotation)
+        assert annotated.description == expected_.description
+
+
+@pytest.mark.parametrize(
+    ("returns_multiple_items", "return_annotation", "expected"),
+    [
+        (
+            False,
+            None,
+            [DocstringYield("", description="XXXXXXX\n    YYYYYYY\nZZZZZZZ", annotation=None)],
+        ),
+        (
+            False,
+            "Iterator[tuple[int, int]]",
+            [DocstringYield("", description="XXXXXXX\n    YYYYYYY\nZZZZZZZ", annotation="tuple[int, int]")],
+        ),
+        (
+            True,
+            None,
+            [
+                DocstringYield("", description="XXXXXXX\nYYYYYYY", annotation=None),
+                DocstringYield("", description="ZZZZZZZ", annotation=None),
+            ],
+        ),
+        (
+            True,
+            "Iterator[tuple[int,int]]",
+            [
+                DocstringYield("", description="XXXXXXX\nYYYYYYY", annotation="int"),
+                DocstringYield("", description="ZZZZZZZ", annotation="int"),
+            ],
+        ),
+    ],
+)
+def test_parse_yields_multiple_items(
+    parse_google: ParserType,
+    returns_multiple_items: bool,
+    return_annotation: str,
+    expected: list[DocstringYield],
+) -> None:
+    """Parse Returns section with and without multiple items.
+
+    Parameters:
+        parse_google: Fixture parser.
+        returns_multiple_items: Whether the `Returns` and `Yields` sections have multiple items.
+        return_annotation: The return annotation of the function to parse. Usually an `Iterator`.
+        expected: The expected value of the parsed Yields section.
+    """
+    parent = (
+        Function("func", returns=parse_docstring_annotation(return_annotation, Docstring("d", parent=Function("f"))))
+        if return_annotation is not None
+        else None
+    )
+    docstring = """
+        Yields:
+            XXXXXXX
+                YYYYYYY
+            ZZZZZZZ
+    """
+    sections, _ = parse_google(
+        docstring,
+        returns_multiple_items=returns_multiple_items,
+        parent=parent,
+    )
+
+    assert len(sections) == 1
+    assert len(sections[0].value) == len(expected)
+
+    for annotated, expected_ in zip(sections[0].value, expected):
+        assert annotated.name == expected_.name
+        assert str(annotated.annotation) == str(expected_.annotation)
+        assert annotated.description == expected_.description
+
+
+@pytest.mark.parametrize(
+    ("receives_multiple_items", "return_annotation", "expected"),
+    [
+        (
+            False,
+            None,
+            [DocstringReceive("", description="XXXXXXX\n    YYYYYYY\nZZZZZZZ", annotation=None)],
+        ),
+        (
+            False,
+            "Generator[..., tuple[int, int], ...]",
+            [DocstringReceive("", description="XXXXXXX\n    YYYYYYY\nZZZZZZZ", annotation="tuple[int, int]")],
+        ),
+        (
+            True,
+            None,
+            [
+                DocstringReceive("", description="XXXXXXX\nYYYYYYY", annotation=None),
+                DocstringReceive("", description="ZZZZZZZ", annotation=None),
+            ],
+        ),
+        (
+            True,
+            "Generator[..., tuple[int, int], ...]",
+            [
+                DocstringReceive("", description="XXXXXXX\nYYYYYYY", annotation="int"),
+                DocstringReceive("", description="ZZZZZZZ", annotation="int"),
+            ],
+        ),
+    ],
+)
+def test_parse_receives_multiple_items(
+    parse_google: ParserType,
+    receives_multiple_items: bool,
+    return_annotation: str,
+    expected: list[DocstringReceive],
+) -> None:
+    """Parse Returns section with and without multiple items.
+
+    Parameters:
+        parse_google: Fixture parser.
+        receives_multiple_items: Whether the `Receives` section has multiple items.
+        return_annotation: The return annotation of the function to parse. Usually a `Generator`.
+        expected: The expected value of the parsed Receives section.
+    """
+    parent = (
+        Function("func", returns=parse_docstring_annotation(return_annotation, Docstring("d", parent=Function("f"))))
+        if return_annotation is not None
+        else None
+    )
+    docstring = """
+        Receives:
+            XXXXXXX
+                YYYYYYY
+            ZZZZZZZ
+    """
+    sections, _ = parse_google(
+        docstring,
+        receives_multiple_items=receives_multiple_items,
         parent=parent,
     )
 
@@ -1451,6 +1634,80 @@ def test_type_in_returns_without_parentheses(parse_google: ParserType) -> None:
     assert retval.description == "Description\non several lines."
 
 
+def test_type_in_yields_without_parentheses(parse_google: ParserType) -> None:
+    """Assert we can parse the return type without parentheses.
+
+    Parameters:
+        parse_google: Fixture parser.
+    """
+    docstring = """
+        Summary.
+
+        Yields:
+            int: Description
+                on several lines.
+    """
+    sections, warnings = parse_google(docstring, returns_named_value=False)
+    assert len(sections) == 2
+    assert not warnings
+    retval = sections[1].value[0]
+    assert retval.name == ""
+    assert retval.annotation == "int"
+    assert retval.description == "Description\non several lines."
+
+    docstring = """
+        Summary.
+
+        Yields:
+            Description
+                on several lines.
+    """
+    sections, warnings = parse_google(docstring, returns_named_value=False)
+    assert len(sections) == 2
+    assert len(warnings) == 1
+    retval = sections[1].value[0]
+    assert retval.name == ""
+    assert retval.annotation is None
+    assert retval.description == "Description\non several lines."
+
+
+def test_type_in_receives_without_parentheses(parse_google: ParserType) -> None:
+    """Assert we can parse the return type without parentheses.
+
+    Parameters:
+        parse_google: Fixture parser.
+    """
+    docstring = """
+        Summary.
+
+        Receives:
+            int: Description
+                on several lines.
+    """
+    sections, warnings = parse_google(docstring, receives_named_value=False)
+    assert len(sections) == 2
+    assert not warnings
+    retval = sections[1].value[0]
+    assert retval.name == ""
+    assert retval.annotation == "int"
+    assert retval.description == "Description\non several lines."
+
+    docstring = """
+        Summary.
+
+        Receives:
+            Description
+                on several lines.
+    """
+    sections, warnings = parse_google(docstring, receives_named_value=False)
+    assert len(sections) == 2
+    assert len(warnings) == 1
+    retval = sections[1].value[0]
+    assert retval.name == ""
+    assert retval.annotation is None
+    assert retval.description == "Description\non several lines."
+
+
 def test_reading_property_type_in_summary(parse_google: ParserType) -> None:
     """Assert we can parse the return type of properties in their summary.
 
@@ -1468,3 +1725,21 @@ def test_reading_property_type_in_summary(parse_google: ParserType) -> None:
     assert retval.name == ""
     assert retval.annotation.name == "str"
     assert retval.description == ""
+
+
+# =============================================================================================
+# Warnings
+def test_disabled_warnings(parse_google: ParserType) -> None:
+    """Assert warnings are disabled.
+
+    Parameters:
+        parse_google: Fixture parser.
+    """
+    docstring = """
+        Parameters:
+            x: X value.
+    """
+    _, warnings = parse_google(docstring, warnings=True)
+    assert warnings
+    _, warnings = parse_google(docstring, warnings=False)
+    assert not warnings

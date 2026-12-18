@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 
 import pytest
 
-from griffe.agents.inspector import inspect
-from griffe.tests import temporary_inspected_module, temporary_pypackage
+from griffe import inspect, temporary_inspected_module, temporary_inspected_package, temporary_pypackage
+from tests.helpers import clear_sys_modules
 
 
 def test_annotations_from_builtin_types() -> None:
@@ -33,6 +32,29 @@ def test_annotations_from_classes() -> None:
         assert returns.canonical_path == f"{module.name}.A"
 
 
+# YORE: EOL 3.9: Remove line.
+@pytest.mark.skipif(sys.version_info < (3, 10), reason="Type unions not supported on 3.9")
+@pytest.mark.parametrize(
+    ("annotation", "expected"),
+    [
+        ("tuple[int, str]", "tuple[int, str]"),
+        ("Union[int, str]", "typing.Union[int, str]"),
+        ("int | str", "int | str"),
+        ("int | Literal[1]", "typing.Union[int, typing.Literal[1]]"),
+    ],
+)
+def test_annotations_from_types(annotation: str, expected: str) -> None:
+    """Assert annotations are correctly converted to string."""
+    with temporary_inspected_module(
+        f"""
+        from typing import Literal, Union
+        def func(param: {annotation}): ...
+        """,
+    ) as module:
+        param = module["func"].parameters["param"]
+        assert str(param.annotation) == expected
+
+
 def test_class_level_imports() -> None:
     """Assert annotations using class-level imports are resolved."""
     with temporary_inspected_module(
@@ -51,13 +73,11 @@ def test_class_level_imports() -> None:
 
 def test_missing_dependency() -> None:
     """Assert missing dependencies are handled during dynamic imports."""
-    with temporary_pypackage("package", ["module.py"]) as tmp_package:
-        filepath = Path(tmp_package.path, "module.py")
-        filepath.write_text("import missing")
-        with pytest.raises(ImportError, match="ModuleNotFoundError: No module named 'missing'"):
-            inspect("package.module", filepath=filepath, import_paths=[tmp_package.tmpdir])
-    sys.modules.pop("package", None)
-    sys.modules.pop("package.module", None)
+    with (
+        pytest.raises(ImportError, match="ModuleNotFoundError: No module named 'missing'"),
+        temporary_inspected_module("import missing"),
+    ):
+        pass
 
 
 def test_inspect_properties_as_attributes() -> None:
@@ -100,7 +120,96 @@ def test_inspecting_parameters_with_functions_as_default_values() -> None:
 
 def test_inspecting_package_and_module_with_same_names() -> None:
     """Package and module having same name shouldn't cause issues."""
-    with temporary_pypackage("package", {"package.py": "a = 0"}) as tmp_package:
-        inspect("package.package", filepath=Path(tmp_package.path, "package.py"), import_paths=[tmp_package.tmpdir])
-    sys.modules.pop("package", None)
-    sys.modules.pop("package.package", None)
+    with temporary_inspected_package("package", {"package.py": "a = 0"}):
+        pass
+
+
+def test_inspecting_module_with_submodules() -> None:
+    """Inspecting a module shouldn't register any of its submodules if they're not imported."""
+    with temporary_pypackage("pkg", ["mod.py"]) as tmp_package:
+        pkg = inspect("pkg", filepath=tmp_package.path / "__init__.py")
+    assert "mod" not in pkg.members
+    clear_sys_modules("pkg")
+
+
+def test_inspecting_module_with_imported_submodules() -> None:
+    """When inspecting a package on the disk, direct submodules should be skipped entirely."""
+    with temporary_pypackage(
+        "pkg",
+        {
+            "__init__.py": "from pkg import subpkg\nfrom pkg.subpkg import mod",
+            "subpkg/__init__.py": "a = 0",
+            "subpkg/mod.py": "b = 0",
+        },
+    ) as tmp_package:
+        pkg = inspect("pkg", filepath=tmp_package.path / "__init__.py")
+    assert "subpkg" not in pkg.members
+    assert "mod" in pkg.members
+    assert pkg["mod"].is_alias
+    assert pkg["mod"].target_path == "pkg.subpkg.mod"
+    clear_sys_modules("pkg")
+
+
+def test_inspecting_objects_from_private_builtin_stdlib_moduless() -> None:
+    """Inspect objects from private built-in modules in the standard library."""
+    ast = inspect("ast")
+    assert "Assign" in ast.members
+    assert not ast["Assign"].is_alias
+
+    ast = inspect("_ast")
+    assert "Assign" in ast.members
+    assert not ast["Assign"].is_alias
+
+
+def test_inspecting_partials_as_functions() -> None:
+    """Assert partials are correctly inspected as functions."""
+    with temporary_inspected_module(
+        """
+        from functools import partial
+        def func(a: int, b: int) -> int: pass
+        partial_func = partial(func, 1)
+        partial_func.__module__ = __name__
+        """,
+    ) as module:
+        partial_func = module["partial_func"]
+        assert partial_func.is_function
+        assert partial_func.parameters[0].name == "b"
+        assert partial_func.parameters[0].annotation.name == "int"
+        assert partial_func.returns.name == "int"
+
+
+def test_inspecting_class_instance() -> None:
+    """Assert class instances are correctly inspected."""
+    with temporary_inspected_package(
+        "pkg",
+        {
+            "__init__.py": "",
+            "foo.py": "from . import bar\nx = bar.X()",
+            "bar.py": "class X: pass",
+        },
+    ) as tmp_package:
+        assert not tmp_package["foo.x"].is_alias
+
+
+def test_inheriting_self_from_parent_class() -> None:
+    """Inspect self only once when inheriting it from parent class."""
+    with temporary_inspected_module(
+        """
+        class A: ...
+        class B(A): ...
+
+        A.B = B
+        """,
+    ) as module:
+        assert "B" in module["A"].members
+        assert "B" in module["B"].all_members
+        # Continue indefinitely.
+        assert "B" in module["A.B"].all_members
+        assert "B" in module["B.B"].all_members
+        assert "B" in module["A.B.B"].all_members
+        assert "B" in module["B.B.B"].all_members
+        # All resolve to A.B.
+        assert module["A.B.B"].final_target is module["A.B"]
+        assert module["B.B.B"].final_target is module["A.B"]
+        assert module["A.B.B.B"].final_target is module["A.B"]
+        assert module["B.B.B.B"].final_target is module["A.B"]

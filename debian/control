@@ -2,6 +2,7 @@ Source: python-griffe
 Maintainer: Debian Python Team <team+python@tracker.debian.org>
 Uploaders:
  Carsten Schoenert <c.schoenert@t-online.de>,
+ Kathara Sasikumar <katharasasikumar007@gmail.com>,
 Section: python
 Priority: optional
 Build-Depends:
@@ -10,13 +11,14 @@ Build-Depends:
  git <!nocheck>,
  python3-all,
 Build-Depends-Indep:
+ mkdocstrings (>= 0.28) <!nocheck>,
  pybuild-plugin-pyproject,
  python3-colorama <!nocheck>,
  python3-jsonschema <!nocheck>,
  python3-pdm-backend,
  python3-pytest <!nocheck>,
 Rules-Requires-Root: no
-Standards-Version: 4.7.0
+Standards-Version: 4.7.2
 Vcs-Browser: https://salsa.debian.org/python-team/packages/python-griffe
 Vcs-Git: https://salsa.debian.org/python-team/packages/python-griffe.git
 Homepage: https://github.com/mkdocstrings/griffe
@@ -29,5 +31,3 @@ Depends:
 Description: Signatures for entire Python programs
  Extract the structure, the frame, the skeleton of your project,
  to generate API documentation or find breaking changes in your API.
- .
- This is the Python 3 version of the package.

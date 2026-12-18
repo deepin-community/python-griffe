@@ -6,11 +6,10 @@ from typing import TYPE_CHECKING, Callable
 
 import pytest
 
-from griffe.collections import ModulesCollection
-from griffe.tests import temporary_inspected_module, temporary_visited_module
+from griffe import ModulesCollection, temporary_inspected_module, temporary_visited_module
 
 if TYPE_CHECKING:
-    from griffe.dataclasses import Class
+    from griffe import Class
 
 
 def _mro_paths(cls: Class) -> list[str]:
@@ -71,15 +70,15 @@ def test_loading_inherited_members(agent1: Callable, agent2: Callable) -> None:
             assert classc in classd_mro
 
             inherited_members = classd.inherited_members
-            assert "attr_from_a" not in inherited_members  # overwritten
+            assert "attr_from_a" not in inherited_members  # Overwritten.
             assert "attr_from_b" in inherited_members
             assert "attr_from_c" in inherited_members
-            assert "attr_from_d" not in inherited_members  # own-declared
+            assert "attr_from_d" not in inherited_members  # Own-declared.
 
             assert "method_from_a" in inherited_members
             assert "method_from_b" in inherited_members
             assert "method_from_c" in inherited_members
-            assert "method_from_d" not in inherited_members  # own-declared
+            assert "method_from_d" not in inherited_members  # Own-declared.
 
             assert "attr_from_b" in classd.all_members
 
@@ -173,7 +172,7 @@ def test_dynamic_base_classes() -> None:
             attra = 0
     """
     with temporary_visited_module(code) as module:
-        assert _mro_paths(module["A"]) == []  # not supported
+        assert _mro_paths(module["A"]) == []  # Not supported.
 
     with temporary_inspected_module(code) as module:
-        assert _mro_paths(module["A"]) == []  # not supported either
+        assert _mro_paths(module["A"]) == []  # Not supported either.
